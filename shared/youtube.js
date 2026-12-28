@@ -6,12 +6,22 @@
  * karaoke, and results are cached for 24 hours so a party full of people
  * searching the same song does not burn the daily quota.
  *
- * The cache is injected too, because the two runtimes cache differently:
+ * When Google's daily search quota is reached, search falls back to the local
+ * 80-song karaoke catalogue — so guests can still find and queue real,
+ * embeddable songs without any API calls.
+ *
+ * Pasting a YouTube link never uses the Data API at all: titles/channels
+ * come from YouTube's keyless oEmbed endpoint, with a graceful fallback
+ * if even that is unavailable. Because oEmbed is outside the Data API quota,
+ * no local cap is needed — live search runs until Google's real limit.
+ *
+ * The cache is injected too, because the two runtimes store it differently:
  *   • Node   → an in-memory Map (server/youtube.js)
  *   • Worker → the Cache API (worker/youtube.js)
  */
 
 import { languageByKey } from './randomSongs.js';
+import { findLocalSongs, randomLocalSong } from './localSongs.js';
 
 /** Cache lifetime — 24 hours (one YouTube quota "day"). */
 export const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -27,6 +37,18 @@ export class YouTubeError extends Error {
     this.status = status;
   }
 }
+
+/** Raised when Google's daily search quota stops search. */
+export class YouTubeQuotaError extends YouTubeError {
+  constructor(message) {
+    super(message, 429);
+    this.name = 'YouTubeQuotaError';
+  }
+}
+
+const QUOTA_MESSAGE =
+  'YouTube’s free search quota is used up for today 😅 It resets at midnight (Pacific time). ' +
+  'Saved karaoke links and pasted YouTube links still work — pick one below or paste any link!';
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -52,6 +74,54 @@ function normalizeQuery(rawQuery) {
   }
 
   return /\bkaraoke\b/i.test(query) ? query.toLowerCase() : `${query} karaoke`.toLowerCase();
+}
+
+/** Static YouTube thumbnail — works for any videoId with zero API calls. */
+export function videoThumbnail(videoId) {
+  return `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+}
+
+/**
+ * Pull an 11-character YouTube video ID out of any common link format
+ * (watch, youtu.be, embed, shorts, live, m./music. subdomains) or a bare ID.
+ * Returns null for anything else.
+ */
+export function extractVideoId(raw) {
+  const input = String(raw || '').trim();
+  if (!input) return null;
+
+  // Bare ID — convenient when someone copies just the code.
+  if (/^[\w-]{11}$/.test(input)) return input;
+
+  let url;
+  try {
+    url = new URL(/^https?:\/\//i.test(input) ? input : `https://${input}`);
+  } catch {
+    return null;
+  }
+
+  const host = url.hostname.toLowerCase().replace(/^www\./, '');
+  const isYouTube =
+    host === 'youtube.com' ||
+    host === 'm.youtube.com' ||
+    host === 'music.youtube.com' ||
+    host === 'youtube-nocookie.com' ||
+    host === 'youtu.be';
+  if (!isYouTube) return null;
+
+  let candidate = null;
+  if (host === 'youtu.be') {
+    candidate = url.pathname.split('/').filter(Boolean)[0] || null;
+  } else {
+    const parts = url.pathname.split('/').filter(Boolean);
+    if (['embed', 'shorts', 'live', 'v'].includes(parts[0])) {
+      candidate = parts[1] || null;
+    } else if (parts[0] === 'watch') {
+      candidate = url.searchParams.get('v');
+    }
+  }
+
+  return candidate && /^[\w-]{11}$/.test(candidate) ? candidate : null;
 }
 
 /** A simple in-memory cache (used by the Node server and as a fallback). */
@@ -119,10 +189,7 @@ async function fetchFromYouTube(query, apiKey) {
     const reason = body?.error?.errors?.[0]?.reason;
 
     if (reason === 'quotaExceeded' || reason === 'rateLimitExceeded' || response.status === 403) {
-      throw new YouTubeError(
-        'The YouTube search quota is used up for today 😅 It resets at midnight (Pacific time). The Random tab and already-cached songs still work.',
-        429,
-      );
+      throw new YouTubeQuotaError(QUOTA_MESSAGE);
     }
     if (reason === 'keyInvalid' || reason === 'accessNotConfigured' || response.status === 400) {
       throw new YouTubeError(
@@ -158,6 +225,7 @@ async function fetchFromYouTube(query, apiKey) {
  * @param {string} rawQuery   user input (the word "karaoke" is added silently)
  * @param {string} apiKey     the YouTube key
  * @param {object} [cache]    { get(key), set(key, value) } — optional
+ * @returns {Promise<Array>}  songs (or throws YouTubeQuotaError / YouTubeError)
  */
 export async function searchKaraoke(rawQuery, apiKey, cache) {
   const query = normalizeQuery(rawQuery);
@@ -173,8 +241,106 @@ export async function searchKaraoke(rawQuery, apiKey, cache) {
 }
 
 /**
+ * Search with an automatic local-catalogue fallback. Used by both /api/search
+ * handlers so a quota hit is invisible to the party: guests still get real
+ * karaoke links they can add to the queue.
+ *
+ * @returns {Promise<{results, source, quotaReached, notice?, reason?}>}
+ */
+export async function searchWithFallback(rawQuery, { apiKey, cache } = {}) {
+  // Validate input first so an empty query still returns a 400.
+  const query = normalizeQuery(rawQuery);
+  const cached = cache ? await cache.get(query) : null;
+
+  try {
+    const results = cached || (await searchKaraoke(query, apiKey, cache));
+    return { results, source: 'youtube', quotaReached: false, cached: Boolean(cached) };
+  } catch (err) {
+    if (err instanceof YouTubeError && err.status === 400) throw err;
+
+    const reason =
+      err instanceof YouTubeQuotaError ? 'quota' : err instanceof YouTubeError ? err.status : 'error';
+    const notice =
+      reason === 'quota'
+        ? QUOTA_MESSAGE
+        : 'YouTube search is unavailable right now — showing saved karaoke links instead. Paste any YouTube link to add any song!';
+
+    const results = findLocalSongs(rawQuery);
+    return {
+      results,
+      source: 'local',
+      quotaReached: reason === 'quota',
+      reason,
+      notice,
+    };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Paste-a-link metadata (no Data API quota)                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Look up a video's title/channel via YouTube's keyless oEmbed endpoint.
+ * It costs zero YouTube Data API quota and works even after the search
+ * limit is hit. If oEmbed fails (private or embedding-disabled video), we
+ * still return a usable song object so the link can be queued.
+ */
+export async function resolveVideoLink(rawUrl, fallbackTitle = '', cache) {
+  const videoId = extractVideoId(rawUrl);
+  if (!videoId) {
+    throw new YouTubeError('That doesn’t look like a YouTube link — try a youtube.com or youtu.be URL.', 400);
+  }
+
+  const cacheKey = `oembed:${videoId}`;
+  let meta = cache ? await cache.get(cacheKey) : null;
+
+  if (!meta) {
+    try {
+      const params = new URLSearchParams({
+        url: `https://www.youtube.com/watch?v=${videoId}`,
+        format: 'json',
+      });
+      const response = await fetch(`https://www.youtube.com/oembed?${params.toString()}`);
+      if (response.ok) {
+        const body = await response.json();
+        meta = {
+          title: decodeText(body.title),
+          channel: decodeText(body.author_name),
+          metadataFallback: false,
+        };
+      }
+    } catch (err) {
+      console.error('[youtube] oEmbed failed:', err.message);
+    }
+    if (meta && cache) await cache.set(cacheKey, meta);
+  }
+
+  if (!meta) {
+    meta = {
+      title: String(fallbackTitle || '').trim().slice(0, 140) || 'YouTube karaoke song',
+      channel: 'Pasted link',
+      metadataFallback: true,
+    };
+  }
+
+  return {
+    videoId,
+    title: String(meta.title || 'YouTube karaoke song').slice(0, 140),
+    channel: String(meta.channel || '').slice(0, 80),
+    thumbnail: videoThumbnail(videoId),
+    metadataFallback: Boolean(meta.metadataFallback),
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Random pick                                                         */
+/* ------------------------------------------------------------------ */
+
+/**
  * Pick a random popular karaoke song in a language.
- * Random picks reuse the 24h cache, so they cost no extra quota.
+ * Random picks reuse the 24h cache, so they cost no extra quota; when the
+ * quota is hit they fall back to the local 80-song catalogue.
  */
 export async function randomKaraokeSong(languageKey, apiKey, cache) {
   const language = languageByKey(languageKey);
@@ -182,11 +348,15 @@ export async function randomKaraokeSong(languageKey, apiKey, cache) {
     throw new YouTubeError('Pick a language first 🎲', 400);
   }
 
-  const results = await searchKaraoke(language.query, apiKey, cache);
-  if (!results.length) {
-    throw new YouTubeError(`Couldn't find any ${language.label} karaoke right now — try again!`, 502);
+  try {
+    const results = await searchKaraoke(language.query, apiKey, cache);
+    if (!results.length) throw new YouTubeError('No songs found.', 502);
+    const pool = results.slice(0, Math.min(results.length, 10));
+    return pool[Math.floor(Math.random() * pool.length)];
+  } catch (err) {
+    if (err instanceof YouTubeQuotaError || err instanceof YouTubeError) {
+      return randomLocalSong(language.key);
+    }
+    throw err;
   }
-
-  const pool = results.slice(0, Math.min(results.length, 10));
-  return pool[Math.floor(Math.random() * pool.length)];
 }

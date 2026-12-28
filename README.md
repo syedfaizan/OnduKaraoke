@@ -26,6 +26,8 @@ backend — and the YouTube Data API key never leaves the server.
 | 💾 **6-hour sessions** | The host screen and every phone remember their room for 6 hours, so closing the tab (or the app) is not fatal. |
 | 📤 **Share** | One tap copies the join link, or opens the system share sheet (WhatsApp, Messages, AirDrop…). |
 | 🎲 **Random song** | A **Surprise me 🎲** button above the search bar opens the language picker: choose English / Hindi / Kannada and a popular karaoke track drops into the queue under your name. |
+| 🔗 **Paste any link** | A **Paste a YouTube link** box is always visible on the Search tab — add any specific song (watch, youtu.be, shorts, embed or bare ID). Titles come from YouTube's keyless oEmbed endpoint, so it works even after the search quota is used up. |
+| 📀 **Saved karaoke buffer** | 80 real, embeddable karaoke links (English / Hindi / Kannada) live in the app. When the free YouTube search quota — or the local daily safety cap — is reached, search automatically falls back to these saved links, and **📀 Saved karaoke links** lets guests browse them any time with zero API calls. |
 | 💜 **Live reactions** | Six one-tap classics (❤️ 🔥 👏 😂 🎤 🎉), a searchable emoji picker with categories, and a field for pasting your own emoji. Everything is text — no GIFs, no image API. Reactions float across the TV (over the video in minimal mode, in the side gutters on the lyrics screen) and count towards the singer's score. |
 | ⭐ **Your top 6** | Each phone remembers the six emoji that guest uses most, saved locally as a quick-send row that survives refresh and closing the tab. |
 | ⏭ **Intermission** | Fullscreen "Get ready, <singer>!" with an animated 5-second countdown, then the next song. |
@@ -101,7 +103,7 @@ stage a new card shows **UP NEXT** — the title and who is singing it.
         │ Express + Socket.IO  (server/)    │◀────────────────┘
         │ • rooms live in memory             │
         │ • YouTube Data API v3 (key hidden) │
-        │ • REST: /api/search, /api/lan-url │
+        │ • REST: /api/search, /api/link, /api/local-songs │
         └───────────────────────────────────┘
 ```
 
@@ -134,7 +136,8 @@ OnduKaraoke/
 ├── shared/                   # ★ the rules — used by BOTH backends
 │   ├── room.js               # room state, fair queue, stats, badges
 │   ├── commands.js           # every command + who may run it
-│   ├── youtube.js            # YouTube search + 24h cache (cache injected)
+│   ├── youtube.js            # YouTube search, link lookup, 24h cache
+│   ├── localSongs.js         # 80 saved karaoke links (quota-free buffer)
 │   └── randomSongs.js        # language presets for the random picker
 ├── server/                   # backend A — Express + Socket.IO (local dev / VPS)
 │   ├── index.js              # REST + all socket events
@@ -192,12 +195,19 @@ YOUTUBE_API_KEY=your_youtube_api_key_here
 PORT=3001
 ```
 
-Without a key the app still runs — searching shows a friendly message
-("Song search is not set up yet — the host needs to add YOUTUBE_API_KEY…").
+Without a key the app still runs: searching falls back to the 80 saved karaoke
+links, pasted links still work, and cached/random picks keep working.
+
+Since June 2026 Google's default is **100 `search.list` calls/day** in its own
+bucket (plus 10,000 units/day for all other methods), resetting at midnight
+Pacific Time; higher quotas can be requested in Google Cloud. There is no local
+soft cap — live search runs until Google's real quota is reached, then falls
+back to the saved karaoke links. Pasted links work at all times via YouTube's
+keyless oEmbed endpoint, which is outside the Data API quota.
 
 No other API key is needed: reactions are text emoji, chosen from a local
-catalogue or pasted by the guest. There are no GIF files or image CDNs to
-configure.
+catalogue or pasted by the guest, and link titles use YouTube's free oEmbed
+endpoint. There are no GIF files or image CDNs to configure.
 
 ### 3. Install
 
@@ -333,8 +343,10 @@ npm run smoke:emojis    # emoji catalogue + personal Top 6 (24 checks)
 13. **End party** — the night summary shows the badges (Most Songs, Crowd
     Favorite, Hype Master) and the final ranking; "Start a new party" creates
     a fresh room.
-14. **Quota** — with the daily quota exhausted, searching shows a friendly
-    message instead of a crash; cached and random picks keep working.
+14. **Quota** — when Google's daily search quota is reached, searching shows
+    saved karaoke links with a friendly notice instead of an error;
+    **📀 Saved karaoke links**, **🔗 Paste a YouTube link**, cached searches
+    and random picks keep working.
 
 ---
 
@@ -468,6 +480,13 @@ docker build -t ondu-karaoke .      # or as a container
   same song costs one quota unit, not twenty. The cache is injected per
   backend: an in-memory Map on Node, the **Cache API** on Cloudflare (so it is
   shared across users and data centres).
+* When Google returns `quotaExceeded` / `rateLimitExceeded` / 403, `/api/search`
+  transparently returns matches from `shared/localSongs.js` (80 embeddable
+  karaoke videos) with a friendly notice instead of an error, `/api/local-songs`
+  serves the whole buffer, and `random:add` picks from it by language.
+* `POST /api/link` resolves pasted links through `youtube.com/oembed` (no API
+  key, no Data API quota). Even if oEmbed fails, a queue-ready song is still
+  returned with a placeholder title and the static `i.ytimg.com` thumbnail.
 * Quota/permission errors are translated into friendly messages; the raw
   Google payloads never reach the phone.
 
@@ -515,7 +534,7 @@ phone across rooms, refreshes and closed tabs; clearing site data clears it.
 |---|---|
 | "Song search is not set up yet" | Node: put `YOUTUBE_API_KEY` in `.env` and restart. Worker: `npx wrangler secret put YOUTUBE_API_KEY` and deploy again. |
 | A custom emoji will not send | The field accepts emoji only — no words or spaces. Paste just the emoji (e.g. 🪩), or pick one from **▼ More emojis**. |
-| "The YouTube search quota is used up for today" | The free quota resets at midnight (Pacific). Cached searches and the Surprise me picker still work. |
+| "YouTube's free search quota is used up" | Not a crash — saved karaoke links, pasted YouTube links, cached searches and the Surprise me picker all still work. Lower `YOUTUBE_SEARCH_DAILY_LIMIT` to stay under the cap all day, or set it to `0` to skip live search. |
 | Phones cannot open the join page | On the LAN use `http://<ip>:3001`; on Cloudflare use the worker URL. Both are printed/shown by the app. |
 | No sound on the TV | Press **Start party** (that click unlocks audio) and check the TV volume. |
 | A video will not play | Expected for some uploads — the host screen auto-skips to the next song. |

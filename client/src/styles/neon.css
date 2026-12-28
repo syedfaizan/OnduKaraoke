@@ -2168,6 +2168,82 @@ img {
   box-shadow: 0 0 14px rgba(0, 229, 255, 0.5);
 }
 
+/* --- saved karaoke links / paste-a-link (always available) --- */
+
+.local-notice {
+  margin: 0;
+  padding: 0.65rem 0.8rem;
+  border-radius: 12px;
+  border: 1px solid rgba(0, 229, 255, 0.4);
+  background: rgba(0, 229, 255, 0.1);
+  color: #d7faff;
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
+.link-card {
+  padding: 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  border-color: rgba(255, 46, 196, 0.35);
+}
+
+.link-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.6rem;
+}
+
+.link-card-head strong {
+  font-size: 0.9rem;
+  color: #fff;
+}
+
+.link-form {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.link-form .neon-input {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 0.9rem;
+}
+
+.link-form .btn {
+  flex: none;
+  border-color: var(--pink);
+}
+
+.catalog-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.catalog-filter {
+  font-size: 0.9rem;
+}
+
+.catalog-results {
+  max-height: 320px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.catalog-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.74rem;
+  line-height: 1.4;
+}
+
 /* --- react tab --- */
 
 .react-heading {

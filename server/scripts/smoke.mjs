@@ -13,6 +13,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { io } from 'socket.io-client';
 import { cleanSongTitle, parseLrc, findLineIndex } from '../../shared/lyrics.js';
+import { LOCAL_SONGS, findLocalSongs } from '../../shared/localSongs.js';
+import { extractVideoId, searchWithFallback } from '../../shared/youtube.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 3199;
@@ -43,6 +45,46 @@ function checkLyricsHelpers() {
   check('LRC lines parse into seconds', lines.length === 2 && lines[0].time === 1.5, JSON.stringify(lines));
   check('the current line follows playback', findLineIndex(lines, 2) === 0 && findLineIndex(lines, 3.2) === 1);
   check('nothing is active before the first line', findLineIndex(lines, 0) === -1);
+}
+
+/** Pure checks for the quota-free link & local-catalogue buffer. */
+async function checkQuotaHelpers() {
+  console.log('\n· local buffer + pasted links');
+  const expectedId = 'dQw4w9WgXcQ';
+  check(
+    'watch links parse',
+    extractVideoId(`https://www.youtube.com/watch?v=${expectedId}&t=3s`) === expectedId,
+  );
+  check('youtu.be links parse', extractVideoId(`https://youtu.be/${expectedId}`) === expectedId);
+  check('shorts links parse', extractVideoId(`https://www.youtube.com/shorts/${expectedId}`) === expectedId);
+  check('embed links parse', extractVideoId(`https://www.youtube.com/embed/${expectedId}`) === expectedId);
+  check('bare ids parse', extractVideoId(expectedId) === expectedId);
+  check('other sites are rejected', extractVideoId('https://example.com/watch?v=abcdefghijk') === null);
+
+  check('local catalogue has 50+ real karaoke links', LOCAL_SONGS.length >= 50, String(LOCAL_SONGS.length));
+  const match = findLocalSongs('dancing queen');
+  check('local songs match a search', match.length >= 1 && /dancing queen/i.test(match[0].title));
+  check('local songs include a thumbnail', /^https:\/\/i\.ytimg\.com\//.test(match[0]?.thumbnail || ''));
+
+  // Simulate Google's quotaExceeded response with no network call.
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify({ error: { errors: [{ reason: 'quotaExceeded' }] } }), {
+      status: 403,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  try {
+    const fallback = await searchWithFallback('dancing', { apiKey: 'fake-key' });
+    check(
+      'Google quotaExceeded falls back to saved karaoke links',
+      fallback.source === 'local' &&
+        fallback.quotaReached === true &&
+        fallback.results?.length >= 1,
+      JSON.stringify(fallback),
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 }
 
 /** Latest room state per socket (the server broadcasts it on every change). */
@@ -115,6 +157,7 @@ const song = (videoId, title) => ({
 
 async function main() {
   checkLyricsHelpers();
+  await checkQuotaHelpers();
 
   console.log('Booting the backend…');
   const server = spawn(process.execPath, ['index.js'], {
@@ -125,6 +168,33 @@ async function main() {
 
   try {
     if (!(await waitForHealth())) throw new Error('server did not come up');
+
+    console.log('\n· saved links + paste-link endpoints');
+    const localResponse = await fetch(`${URL}/api/local-songs?q=dancing`);
+    const localData = await localResponse.json();
+    check(
+      'local-songs serves matches without the API',
+      localResponse.ok && localData.total >= 50 && localData.results?.length >= 1,
+    );
+
+    const linkResponse = await fetch(`${URL}/api/link`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://youtu.be/dQw4w9WgXcQ' }),
+    });
+    const linkData = await linkResponse.json();
+    check(
+      'pasting a link returns a queue-ready song',
+      linkResponse.ok && linkData.song?.videoId === 'dQw4w9WgXcQ' && Boolean(linkData.song.thumbnail),
+      JSON.stringify(linkData),
+    );
+
+    const badLink = await fetch(`${URL}/api/link`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://example.com/nope' }),
+    });
+    check('non-YouTube links are rejected', badLink.status === 400);
 
     console.log('\n· lyrics endpoint');
     try {

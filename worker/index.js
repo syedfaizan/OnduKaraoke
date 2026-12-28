@@ -11,10 +11,11 @@
  */
 
 import { Room } from './room.js';
-import { searchKaraoke } from './youtube.js';
+import { searchWithFallback, resolveVideoLink } from './youtube.js';
 import { fetchLyrics } from './lyrics.js';
 import { randomRoomCode, randomHostPassword } from '../shared/room.js';
 import { YouTubeError } from '../shared/youtube.js';
+import { findLocalSongs, LOCAL_SONGS } from '../shared/localSongs.js';
 import { LyricsError } from '../shared/lyrics.js';
 
 export { Room };
@@ -87,17 +88,40 @@ async function handleApi(request, env, url) {
     return Response.json({ roomCode: code, hostToken, hostPassword });
   }
 
-  /* --- song search --- */
+  /* --- song search (falls back to the local karaoke links on quota) --- */
   if (path === '/search') {
     try {
-      const results = await searchKaraoke(url.searchParams.get('q'), env);
-      return Response.json({ results });
+      return Response.json(await searchWithFallback(url.searchParams.get('q'), env));
     } catch (err) {
       if (err instanceof YouTubeError) {
         return Response.json({ error: err.message }, { status: err.status });
       }
       console.error('[search]', err);
       return Response.json({ error: 'Search hit a snag — try again in a moment.' }, { status: 500 });
+    }
+  }
+
+  /* --- browse the local karaoke buffer (zero YouTube API calls) --- */
+  if (path === '/local-songs') {
+    const limit = Math.min(
+      LOCAL_SONGS.length,
+      Math.max(1, Number(url.searchParams.get('limit')) || LOCAL_SONGS.length),
+    );
+    return Response.json({ results: findLocalSongs(url.searchParams.get('q'), limit), total: LOCAL_SONGS.length });
+  }
+
+  /* --- resolve a pasted YouTube link without spending Data API quota --- */
+  if (path === '/link' && request.method === 'POST') {
+    try {
+      const body = await request.json().catch(() => ({}));
+      const song = await resolveVideoLink(body?.url, env, body?.title);
+      return Response.json({ song });
+    } catch (err) {
+      if (err instanceof YouTubeError) {
+        return Response.json({ error: err.message }, { status: err.status });
+      }
+      console.error('[link]', err);
+      return Response.json({ error: 'Could not read that link — try again in a moment.' }, { status: 500 });
     }
   }
 
@@ -123,6 +147,7 @@ async function handleApi(request, env, url) {
     return Response.json({
       ok: true,
       youtube: env.YOUTUBE_API_KEY ? 'configured' : 'missing',
+      localSongs: LOCAL_SONGS.length,
       runtime: 'cloudflare-worker',
     });
   }

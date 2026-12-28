@@ -27,7 +27,8 @@ dotenv.config();
 
 import * as rooms from './rooms.js';
 import { handleCommand } from '../shared/commands.js';
-import { searchKaraoke, randomKaraokeSong, YouTubeError } from './youtube.js';
+import { searchWithFallback, resolveVideoLink, randomKaraokeSong, YouTubeError } from './youtube.js';
+import { findLocalSongs, LOCAL_SONGS } from '../shared/localSongs.js';
 import { fetchLyrics, LyricsError } from './lyrics.js';
 
 const PORT = Number(process.env.PORT || 3001);
@@ -81,11 +82,15 @@ app.post('/api/rooms', (_req, res) => {
 /**
  * Song search. The phones talk to this endpoint (never to Google), so the
  * API key stays hidden and quota is spent from one place only.
+ *
+ * When Google's quota or our local daily cap is reached, this transparently
+ * returns real karaoke links from the local 80-song catalogue instead of an
+ * error, so guests can keep adding songs.
  */
 app.get('/api/search', async (req, res) => {
   try {
-    const results = await searchKaraoke(req.query.q);
-    res.json({ results });
+    const payload = await searchWithFallback(req.query.q);
+    res.json(payload);
   } catch (err) {
     if (err instanceof YouTubeError) {
       res.status(err.status).json({ error: err.message });
@@ -93,6 +98,33 @@ app.get('/api/search', async (req, res) => {
     }
     console.error('[search] unexpected error:', err);
     res.status(500).json({ error: 'Search hit a snag — try again in a moment.' });
+  }
+});
+
+/**
+ * Browse the local karaoke buffer (zero YouTube API calls).
+ */
+app.get('/api/local-songs', (req, res) => {
+  const limit = Math.min(LOCAL_SONGS.length, Math.max(1, Number(req.query.limit) || LOCAL_SONGS.length));
+  res.json({ results: findLocalSongs(req.query.q, limit), total: LOCAL_SONGS.length });
+});
+
+/**
+ * Resolve a pasted YouTube link into a queue-ready song. Uses YouTube's
+ * keyless oEmbed endpoint (no Data API quota) and still returns a usable
+ * song if metadata cannot be fetched.
+ */
+app.post('/api/link', async (req, res) => {
+  try {
+    const song = await resolveVideoLink(req.body?.url, req.body?.title);
+    res.json({ song });
+  } catch (err) {
+    if (err instanceof YouTubeError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    console.error('[link] unexpected error:', err);
+    res.status(500).json({ error: 'Could not read that link — try again in a moment.' });
   }
 });
 
@@ -127,6 +159,7 @@ app.get('/api/health', (_req, res) => {
     ok: true,
     rooms: [...rooms.allRooms()].length,
     youtube: process.env.YOUTUBE_API_KEY ? 'configured' : 'missing',
+    localSongs: LOCAL_SONGS.length,
   });
 });
 

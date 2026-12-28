@@ -150,6 +150,33 @@ async function main() {
       throw new Error('wrangler dev did not come up');
     }
 
+    console.log('\n· saved links + paste-link endpoints');
+    const localResponse = await fetch(`${BASE}/api/local-songs?q=dancing`);
+    const localData = await localResponse.json();
+    check(
+      'local-songs serves karaoke links without the API',
+      localResponse.ok && localData.total >= 50 && localData.results?.length >= 1,
+    );
+
+    const linkResponse = await fetch(`${BASE}/api/link`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://youtu.be/dQw4w9WgXcQ' }),
+    });
+    const linkData = await linkResponse.json();
+    check(
+      'pasting a link returns a queue-ready song',
+      linkResponse.ok && linkData.song?.videoId === 'dQw4w9WgXcQ' && Boolean(linkData.song.thumbnail),
+      JSON.stringify(linkData),
+    );
+
+    const badLink = await fetch(`${BASE}/api/link`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://example.com/nope' }),
+    });
+    check('non-YouTube links are rejected', badLink.status === 400);
+
     console.log('\n· lyrics endpoint');
     try {
       const lyricsResponse = await fetch(`${BASE}/api/lyrics?title=Bohemian%20Rhapsody`);
