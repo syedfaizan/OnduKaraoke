@@ -402,6 +402,20 @@ npm run deploy
 Then open the worker URL on the TV, press **Create a room** → **Start party**.
 Phones scan the QR and join through the same URL. Done — one service.
 
+### Auto-deploy on GitHub push
+
+`.github/workflows/deploy.yml` builds with `VITE_REALTIME=ws` and runs
+`wrangler deploy` on every push to `main` (and via *Run workflow*). One-time
+setup in the GitHub repo → **Settings → Secrets and variables → Actions**:
+
+| Secret | Where to find it |
+|---|---|
+| `CLOUDFLARE_API_TOKEN` | Cloudflare dashboard → *My Profile → API Tokens → Create Token* → **Edit Cloudflare Workers** template (Account: your account, Zone: All zones) |
+| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare dashboard → Workers & Pages → right sidebar → **Account ID** |
+
+The `YOUTUBE_API_KEY` Worker secret is stored on Cloudflare and is untouched
+by code deployments, so it does not need to be added to GitHub.
+
 ### Useful commands
 
 | Command | What it does |
