@@ -2622,7 +2622,8 @@ img {
   flex-wrap: wrap;
 }
 
-.mic-toggle {
+.mic-toggle,
+.mic-list {
   white-space: nowrap;
 }
 
