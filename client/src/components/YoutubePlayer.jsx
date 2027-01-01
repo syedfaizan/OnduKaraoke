@@ -45,6 +45,8 @@ const YoutubePlayer = forwardRef(function YoutubePlayer({ onEnded }, ref) {
   const player = useRef(null);
   const rate = useRef(1);
   const finished = useRef(false);
+  const retried = useRef(false);
+  const currentLoad = useRef(null);
   /** A load requested before the player was ready (slow API script). */
   const pending = useRef(null);
 
@@ -54,11 +56,13 @@ const YoutubePlayer = forwardRef(function YoutubePlayer({ onEnded }, ref) {
 
   /** Start a video — now or as soon as the player is ready. */
   const startVideo = (videoId, startSeconds) => {
+    const safeSeconds = Math.max(0, Number(startSeconds) || 0);
+    currentLoad.current = { videoId, startSeconds: safeSeconds };
     const instance = player.current;
     if (instance && typeof instance.loadVideoById === 'function') {
-      instance.loadVideoById({ videoId, startSeconds: Math.max(0, startSeconds) });
+      instance.loadVideoById({ videoId, startSeconds: safeSeconds });
     } else {
-      pending.current = { videoId, startSeconds };
+      pending.current = { videoId, startSeconds: safeSeconds };
     }
   };
 
@@ -70,10 +74,12 @@ const YoutubePlayer = forwardRef(function YoutubePlayer({ onEnded }, ref) {
       return {
         load(videoId, startSeconds = 0) {
           finished.current = false;
+          retried.current = false;
           loadedVideoId = videoId;
           startVideo(videoId, startSeconds);
         },
         stop() {
+          finished.current = true; // ignore late errors from the stopped video
           pending.current = null;
           try {
             player.current?.stopVideo();
@@ -143,11 +149,15 @@ const YoutubePlayer = forwardRef(function YoutubePlayer({ onEnded }, ref) {
             } catch {
               // ignore
             }
-            // A song was requested before the API finished loading.
+            // A song was requested before the API finished loading. Give the
+            // fresh player a tick before loading — calling loadVideoById
+            // synchronously inside onReady can trip "video cannot be played".
             if (pending.current) {
               const { videoId, startSeconds } = pending.current;
               pending.current = null;
-              startVideo(videoId, startSeconds);
+              setTimeout(() => {
+                if (!disposed) startVideo(videoId, startSeconds);
+              }, 50);
             }
           },
           onStateChange: (event) => {
@@ -167,6 +177,18 @@ const YoutubePlayer = forwardRef(function YoutubePlayer({ onEnded }, ref) {
           onError: () => {
             // Video cannot be embedded / is unavailable → auto-skip upstream.
             if (finished.current) return;
+
+            // After a TV refresh we resume mid-song with a startSeconds seek.
+            // On a freshly-created player that seek can make YouTube report
+            // "video cannot be played" even though the video is fine. Retry
+            // once from 0s before giving up on the song.
+            const load = currentLoad.current;
+            if (load && load.startSeconds > 0 && !retried.current) {
+              retried.current = true;
+              startVideo(load.videoId, 0);
+              return;
+            }
+
             finished.current = true;
             endedHandler.current(false);
           },

@@ -78,6 +78,14 @@ export class Room {
       });
     }
 
+    // Full snapshot over HTTP — a safety net when a WebSocket broadcast is
+    // missed or a connection is half-open behind a proxy/router.
+    if (url.pathname === '/state') {
+      this.room = null;
+      await this.load();
+      return Response.json(buildState(this.room));
+    }
+
     if (request.headers.get('Upgrade') !== 'websocket') {
       return new Response('Expected a WebSocket upgrade', { status: 426 });
     }
@@ -118,6 +126,12 @@ export class Room {
 
     const { id, type, payload = {} } = command || {};
     if (!type) return;
+
+    // Lightweight heartbeat so clients can detect a half-open socket quickly.
+    if (type === 'ping') {
+      this.send(ws, { type: 'pong' });
+      return;
+    }
 
     await this.load();
 

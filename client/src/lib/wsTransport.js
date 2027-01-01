@@ -24,9 +24,14 @@ export function createWsTransport() {
   let roomCode = null;
   let messageId = 0;
   let reconnectDelay = 500;
+  let reconnectTimer = null;
+  let pongTimer = null;
   let closed = false;
   /** Set when the server could not be reached — used for the "connected" flag. */
   let failed = false;
+
+  const PING_INTERVAL_MS = 12000;
+  const PONG_TIMEOUT_MS = 8000;
 
   /* ---------------- helpers ---------------- */
 
@@ -58,6 +63,14 @@ export function createWsTransport() {
 
   /** Drop the current socket without firing events for the room we left. */
   function dropSocket() {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (pongTimer) {
+      clearTimeout(pongTimer);
+      pongTimer = null;
+    }
     const old = ws;
     ws = null;
     pending.clear(); // acks for the room we are leaving can never arrive
@@ -114,11 +127,23 @@ export function createWsTransport() {
         return;
       }
 
+      if (message.type === 'pong') {
+        if (pongTimer) {
+          clearTimeout(pongTimer);
+          pongTimer = null;
+        }
+        return;
+      }
+
       emitLocal(message.type, message.payload);
     });
 
     socket.addEventListener('close', (event) => {
       if (ws !== socket) return;
+      if (pongTimer) {
+        clearTimeout(pongTimer);
+        pongTimer = null;
+      }
       emitLocal('disconnect');
       if (!closed) scheduleReconnect();
     });
@@ -137,12 +162,50 @@ export function createWsTransport() {
   }
 
   function scheduleReconnect() {
-    if (!roomCode) return;
-    setTimeout(() => {
+    if (!roomCode || closed || reconnectTimer) return;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
       if (!closed) connect(roomCode);
     }, reconnectDelay);
     reconnectDelay = Math.min(reconnectDelay * 2, 8000);
   }
+
+  /**
+   * A proxy or phone Wi-Fi can leave a WebSocket half-open: sends appear to
+   * succeed but never arrive. Ping periodically and reconnect if no pong.
+   */
+  function heartbeat() {
+    if (closed || !roomCode || pongTimer) return;
+    if (document.visibilityState === 'hidden') return; // timers are throttled
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const socket = ws;
+
+    try {
+      socket.send(JSON.stringify({ type: 'ping', payload: {} }));
+    } catch {
+      dropSocket();
+      scheduleReconnect();
+      return;
+    }
+
+    pongTimer = setTimeout(() => {
+      pongTimer = null;
+      // Only fault the socket we pinged — a newer one may already be healthy.
+      if (ws !== socket || socket.readyState !== WebSocket.OPEN) return;
+      dropSocket();
+      scheduleReconnect();
+    }, PONG_TIMEOUT_MS);
+  }
+
+  setInterval(heartbeat, PING_INTERVAL_MS);
+
+  // Coming back online (or waking a laptop) should resync promptly.
+  window.addEventListener('online', () => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      dropSocket();
+      scheduleReconnect();
+    }
+  });
 
   /** Send a command and (optionally) hand the answer to the caller. */
   function sendCommand(type, payload, ack) {
@@ -169,7 +232,8 @@ export function createWsTransport() {
      * yet (the room code is unknown), so "not failed" counts as connected.
      */
     get connected() {
-      return (Boolean(ws) && ws.readyState === WebSocket.OPEN) || !failed;
+      if (roomCode) return Boolean(ws) && ws.readyState === WebSocket.OPEN;
+      return !failed;
     },
 
     on(event, handler) {

@@ -236,6 +236,20 @@ async function main() {
     check('the room reloads with its singers intact', status.singers === 2, JSON.stringify(status));
     check('the room reloads with a phase', Boolean(status.phase), JSON.stringify(status));
 
+    const snapshot = await (
+      await fetch(`${BASE}/api/room-state?code=${created.roomCode}`)
+    ).json();
+    check('the HTTP resync returns the full queue', snapshot.queue?.length === 4, JSON.stringify(snapshot.queue?.length));
+    check('the HTTP resync returns the singers', snapshot.singerStats?.length === 2);
+
+    let ponged = false;
+    host.on('pong', () => {
+      ponged = true;
+    });
+    host.emit('ping'); // heartbeat has no ack; just watch for pong
+    await sleep(150);
+    check('the WebSocket heartbeat answers ping', ponged);
+
     console.log('\n· playback flow');
     await host.emit('party:start');
     const intermission = await waitForState(host, (s) => s.phase === 'intermission', 'the intermission');

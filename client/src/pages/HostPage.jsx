@@ -4,6 +4,7 @@ import { joinBaseUrl } from '../lib/joinUrl.js';
 import { confettiBurst, confettiCelebration } from '../lib/confetti.js';
 import { useToast } from '../lib/useToast.js';
 import { useConnected } from '../lib/useConnected.js';
+import { useRoomResync } from '../lib/useRoomResync.js';
 import { apiUrl } from '../lib/config.js';
 import { clearHostSession, loadHostSession, saveHostSession } from '../lib/session.js';
 import NeonTitle from '../components/NeonTitle.jsx';
@@ -109,6 +110,9 @@ export default function HostPage() {
 
   const roomCode = session?.roomCode;
   const hostToken = session?.hostToken;
+
+  // Keep the TV in sync even if a WebSocket state update was missed.
+  useRoomResync({ roomCode, onState: setState, enabled: Boolean(session) });
 
   /**
    * Minimal mode: once the party is running the TV belongs to the video, so

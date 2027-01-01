@@ -163,6 +163,21 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
+/** Full room snapshot over HTTP — a safety net for missed realtime updates. */
+app.get('/api/room-state', (req, res) => {
+  const code = String(req.query.code || '').trim().toUpperCase();
+  if (!/^[A-Z]{4}$/.test(code)) {
+    res.status(400).json({ error: 'Bad room code' });
+    return;
+  }
+  const room = rooms.getRoom(code);
+  if (!room) {
+    res.status(404).json({ error: 'Room not found' });
+    return;
+  }
+  res.json(rooms.buildState(room));
+});
+
 /**
  * Best guess at this machine's LAN address. The host screen uses it to bake
  * a phone-reachable URL into the QR code when the TV browser is on localhost.

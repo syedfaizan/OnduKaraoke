@@ -3,6 +3,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { socket } from '../lib/realtime.js';
 import { useToast } from '../lib/useToast.js';
 import { useConnected } from '../lib/useConnected.js';
+import { useRoomResync } from '../lib/useRoomResync.js';
 import { loadGuestSession, saveGuestSession } from '../lib/session.js';
 import NeonTitle from '../components/NeonTitle.jsx';
 import NameGate from '../components/controller/NameGate.jsx';
@@ -39,6 +40,9 @@ export default function JoinPage() {
   const [codeEntry, setCodeEntry] = useState('');
   const { toasts, show } = useToast();
   const connected = useConnected();
+
+  // Keep the phone in sync even if a WebSocket state update was missed.
+  useRoomResync({ roomCode, onState: setState, enabled: phase === 'joined' });
 
   /**
    * Join (or re-join) the room.

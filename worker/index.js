@@ -164,6 +164,18 @@ async function handleApi(request, env, url) {
     return stub.fetch('https://room/status');
   }
 
+  /* --- full room snapshot over HTTP (resync safety net) --- */
+  if (path === '/room-state') {
+    const code = String(url.searchParams.get('code') || '')
+      .trim()
+      .toUpperCase();
+    if (!/^[A-Z]{4}$/.test(code)) {
+      return Response.json({ error: 'Bad room code' }, { status: 400 });
+    }
+    const stub = env.ROOMS.get(env.ROOMS.idFromName(code));
+    return stub.fetch('https://room/state');
+  }
+
   /* --- LAN address (only useful when running locally) --- */
   if (path === '/lan-url') {
     return Response.json({ ip: null });
