@@ -2623,14 +2623,8 @@ img {
 }
 
 .mic-toggle,
-.mic-list,
-.mic-guard {
+.mic-list {
   white-space: nowrap;
-}
-
-.mic-guard.active {
-  border-color: rgba(0, 229, 255, 0.55);
-  color: var(--cyan);
 }
 
 .mic-toggle.btn-pink {
