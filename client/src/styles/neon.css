@@ -2612,3 +2612,49 @@ img {
     max-height: 40vh;
   }
 }
+
+/* --- microphone passthrough (host) --- */
+
+.mic-control {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.mic-toggle {
+  white-space: nowrap;
+}
+
+.mic-toggle.btn-pink {
+  animation: mic-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes mic-pulse {
+  0%, 100% { box-shadow: 0 0 10px rgba(255, 46, 196, 0.35); }
+  50% { box-shadow: 0 0 22px rgba(255, 46, 196, 0.8), 0 0 40px rgba(255, 46, 196, 0.35); }
+}
+
+.mic-volume {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.mic-volume input[type="range"] {
+  width: 90px;
+  accent-color: var(--pink);
+  cursor: pointer;
+}
+
+.mic-volume-value {
+  min-width: 2.6em;
+  font-variant-numeric: tabular-nums;
+}
+
+.mic-error {
+  color: #ffb3c1;
+  font-size: 0.72rem;
+}

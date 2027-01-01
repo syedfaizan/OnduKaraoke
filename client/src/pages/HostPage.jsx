@@ -16,6 +16,7 @@ import IntermissionOverlay from '../components/IntermissionOverlay.jsx';
 import ReactionLayer from '../components/ReactionLayer.jsx';
 import SummaryScreen from '../components/SummaryScreen.jsx';
 import ToastDeck from '../components/ToastDeck.jsx';
+import MicControl from '../components/MicControl.jsx';
 
 const SPEEDS = [0.75, 0.9, 1, 1.1, 1.25];
 
@@ -541,6 +542,8 @@ export default function HostPage() {
               </span>
             </div>
           )}
+
+          <MicControl onToast={show} />
 
           <button
             type="button"
