@@ -4,9 +4,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
  * Mic passthrough — captures the user's microphone and plays it back through
  * the speakers alongside the YouTube backing track (karaoke mode).
  *
- * Uses Web Audio so we get a volume control and low-latency monitoring.
- * Echo cancellation is off on purpose: this is for singing along to music,
- * not a voice call, and cancelling would fight the backing track.
+ * Uses Web Audio for low-latency monitoring. A "feedback guard" mode is on by
+ * default to tame speaker→mic howl: browser echo cancellation + high-pass +
+ * limiter. It can be turned off for the cleanest vocals when using headphones.
  *
  * Browsers hide mic names until permission is granted, so "Choose mic" asks
  * for mic access *without* turning on passthrough — the host can pick the
@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 export default function MicControl({ onToast }) {
   const [enabled, setEnabled] = useState(false);
   const [volume, setVolume] = useState(1);
+  const [guard, setGuard] = useState(true);
   const [error, setError] = useState('');
   const [starting, setStarting] = useState(false);
   const [listing, setListing] = useState(false);
@@ -29,8 +30,10 @@ export default function MicControl({ onToast }) {
   const enabledRef = useRef(false);
   const startingRef = useRef(false);
   const deviceIdRef = useRef('');
+  const guardRef = useRef(true);
 
   deviceIdRef.current = deviceId;
+  guardRef.current = guard;
 
   const describeError = (err) => {
     const denied = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
@@ -147,12 +150,20 @@ export default function MicControl({ onToast }) {
       return;
     }
 
+    const useGuard = guardRef.current;
+
     try {
-      const audio = {
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: true,
-      };
+      const audio = useGuard
+        ? {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: false, // AGC pumps up room audio and worsens feedback
+          }
+        : {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: true,
+          };
       if (chosenId && named) audio.deviceId = { exact: chosenId };
 
       const stream = await navigator.mediaDevices.getUserMedia({ audio });
@@ -162,7 +173,24 @@ export default function MicControl({ onToast }) {
       const source = ctx.createMediaStreamSource(stream);
       const gain = ctx.createGain();
       gain.gain.value = volume;
-      source.connect(gain);
+
+      if (useGuard) {
+        // Trim low-frequency room boom that feeds the loop, then clamp peaks.
+        const highpass = ctx.createBiquadFilter();
+        highpass.type = 'highpass';
+        highpass.frequency.value = 100;
+        const limiter = ctx.createDynamicsCompressor();
+        limiter.threshold.value = -24;
+        limiter.knee.value = 18;
+        limiter.ratio.value = 12;
+        limiter.attack.value = 0.003;
+        limiter.release.value = 0.25;
+        source.connect(highpass);
+        highpass.connect(limiter);
+        limiter.connect(gain);
+      } else {
+        source.connect(gain);
+      }
       gain.connect(ctx.destination);
 
       // Resume in case the browser created it suspended.
@@ -182,7 +210,11 @@ export default function MicControl({ onToast }) {
       });
 
       if (mountedRef.current) setEnabled(true);
-      onToast?.('Microphone on — your voice will play with the music 🎤');
+      onToast?.(
+        useGuard
+          ? 'Microphone on (feedback guard) — headphones work best 🎧'
+          : 'Microphone on — your voice will play with the music 🎤',
+      );
     } catch (err) {
       stop();
       const msg = describeError(err);
@@ -208,6 +240,22 @@ export default function MicControl({ onToast }) {
       stop();
       start(nextId);
     }
+  };
+
+  const toggleGuard = () => {
+    const next = !guardRef.current;
+    guardRef.current = next;
+    setGuard(next);
+    // Restart the capture chain with the new processing settings.
+    if (enabledRef.current) {
+      stop();
+      start();
+    }
+    onToast?.(
+      next
+        ? 'Feedback guard on — echo cancellation + limiter active 🛡'
+        : 'Feedback guard off — cleanest vocals, best with headphones 🎧',
+    );
   };
 
   return (
@@ -250,18 +298,34 @@ export default function MicControl({ onToast }) {
       </button>
 
       {enabled && (
-        <label className="mic-volume" aria-label="Microphone volume">
-          <span className="mic-volume-label">Mic</span>
-          <input
-            type="range"
-            min="0"
-            max="2"
-            step="0.05"
-            value={volume}
-            onChange={(event) => setVolume(Number(event.target.value))}
-          />
-          <span className="mic-volume-value">{Math.round(volume * 100)}%</span>
-        </label>
+        <>
+          <label className="mic-volume" aria-label="Microphone volume">
+            <span className="mic-volume-label">Mic</span>
+            <input
+              type="range"
+              min="0"
+              max="2"
+              step="0.05"
+              value={volume}
+              onChange={(event) => setVolume(Number(event.target.value))}
+            />
+            <span className="mic-volume-value">{Math.round(volume * 100)}%</span>
+          </label>
+
+          <button
+            type="button"
+            className={`btn btn-ghost mic-guard ${guard ? 'active' : ''}`}
+            onClick={toggleGuard}
+            aria-pressed={guard}
+            title={
+              guard
+                ? 'Feedback guard on: echo cancellation, high-pass and limiter (click for raw vocals)'
+                : 'Feedback guard off: raw vocals (click to reduce feedback)'
+            }
+          >
+            {guard ? '🛡 Guard on' : '🛡 Guard off'}
+          </button>
+        </>
       )}
 
       {error && <span className="mic-error">{error}</span>}
