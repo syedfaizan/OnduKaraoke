@@ -13,11 +13,37 @@ export default function MicControl({ onToast }) {
   const [volume, setVolume] = useState(1);
   const [error, setError] = useState('');
   const [starting, setStarting] = useState(false);
+  const [devices, setDevices] = useState([]);
+  const [deviceId, setDeviceId] = useState('');
 
   const ctxRef = useRef(null);
   const streamRef = useRef(null);
   const gainRef = useRef(null);
   const mountedRef = useRef(true);
+  const deviceIdRef = useRef('');
+
+  deviceIdRef.current = deviceId;
+
+  const refreshDevices = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      const mics = all
+        .filter((d) => d.kind === 'audioinput')
+        .map((d, i) => ({
+          deviceId: d.deviceId,
+          label: d.label || `Microphone ${i + 1}`,
+        }));
+      if (!mountedRef.current) return;
+      setDevices(mics);
+      setDeviceId((current) => {
+        if (current && mics.some((m) => m.deviceId === current)) return current;
+        return mics[0]?.deviceId || '';
+      });
+    } catch {
+      // ignore — device listing is best-effort
+    }
+  }, []);
 
   const stop = useCallback(() => {
     streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -42,17 +68,21 @@ export default function MicControl({ onToast }) {
 
   useEffect(() => {
     mountedRef.current = true;
+    refreshDevices();
+    const onChange = () => refreshDevices();
+    navigator.mediaDevices?.addEventListener?.('devicechange', onChange);
     return () => {
       mountedRef.current = false;
+      navigator.mediaDevices?.removeEventListener?.('devicechange', onChange);
       stop();
     };
-  }, [stop]);
+  }, [refreshDevices, stop]);
 
   useEffect(() => {
     if (gainRef.current) gainRef.current.gain.value = volume;
   }, [volume]);
 
-  const start = async () => {
+  const start = async (chosenId = deviceIdRef.current) => {
     if (starting || enabled) return;
     setStarting(true);
     setError('');
@@ -66,13 +96,14 @@ export default function MicControl({ onToast }) {
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: true,
-        },
-      });
+      const audio = {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: true,
+      };
+      if (chosenId) audio.deviceId = { exact: chosenId };
+
+      const stream = await navigator.mediaDevices.getUserMedia({ audio });
 
       const Ctx = window.AudioContext || window.webkitAudioContext;
       const ctx = new Ctx();
@@ -88,6 +119,9 @@ export default function MicControl({ onToast }) {
       ctxRef.current = ctx;
       streamRef.current = stream;
       gainRef.current = gain;
+
+      // Permission granted → labels become readable; refresh the list.
+      refreshDevices();
 
       // If the user revokes permission or the device is unplugged, clean up.
       stream.getAudioTracks().forEach((track) => {
@@ -105,7 +139,7 @@ export default function MicControl({ onToast }) {
       setError(msg);
       onToast?.(msg, 'error');
     } finally {
-      setStarting(false);
+      if (mountedRef.current) setStarting(false);
     }
   };
 
@@ -114,8 +148,35 @@ export default function MicControl({ onToast }) {
     else start();
   };
 
+  const onDeviceChange = (event) => {
+    const nextId = event.target.value;
+    setDeviceId(nextId);
+    // If already live, switch the active mic to the new source.
+    if (enabled) {
+      stop();
+      // start after stop so refs are clean
+      setTimeout(() => start(nextId), 0);
+    }
+  };
+
   return (
     <div className={`mic-control ${enabled ? 'on' : ''}`}>
+      {devices.length > 0 && (
+        <select
+          className="mic-select"
+          value={deviceId}
+          onChange={onDeviceChange}
+          aria-label="Microphone source"
+          title="Choose microphone"
+        >
+          {devices.map((d) => (
+            <option key={d.deviceId || d.label} value={d.deviceId}>
+              {d.label}
+            </option>
+          ))}
+        </select>
+      )}
+
       <button
         type="button"
         className={`btn mic-toggle ${enabled ? 'btn-pink' : 'btn-ghost'}`}

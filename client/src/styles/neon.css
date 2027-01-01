@@ -2658,3 +2658,26 @@ img {
   color: #ffb3c1;
   font-size: 0.72rem;
 }
+
+.mic-select {
+  max-width: 220px;
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(0, 229, 255, 0.4);
+  border-radius: 10px;
+  padding: 0.45rem 0.5rem;
+  outline: none;
+  cursor: pointer;
+}
+
+.mic-select:focus {
+  border-color: var(--cyan);
+  box-shadow: 0 0 10px rgba(0, 229, 255, 0.35);
+}
+
+.mic-select option {
+  color: #111;
+}
